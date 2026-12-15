@@ -14,6 +14,7 @@ RENEWAL_MODEL="claude-haiku-4-5-20251001"
 RENEW_ON_START_FILE="$HOME/.claude-auto-renew-renew-on-start"
 LIMIT_RESET_FILE="$HOME/.claude-auto-renew-limit-reset"
 LIMIT_RESET_EPOCH=0
+FORCE_RENEW=false  # when true, next loop iteration renews without consulting ccusage blocks
 
 # Load shared library
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -179,14 +180,20 @@ get_time_until_start() {
     fi
 }
 
-# Parse the limit reset time from Claude's "hit your limit" output.
+# True if text is Claude's usage-limit refusal. Wording varies by limit type:
+# "hit your limit", "hit your 5-hour limit", "hit your weekly limit".
+is_limit_message() {
+    echo "$1" | grep -qiE "hit your .*limit"
+}
+
+# Parse the limit reset time from Claude's "hit your ... limit" output.
 # Sets LIMIT_RESET_EPOCH to 5 minutes past the detected reset time.
 # Returns: 0 on success, 1 if message not found or time unparseable.
 parse_limit_reset_epoch() {
     local output="$1"
     LIMIT_RESET_EPOCH=0
 
-    if ! echo "$output" | grep -qi "hit your limit"; then
+    if ! is_limit_message "$output"; then
         return 1
     fi
 
@@ -261,7 +268,7 @@ start_claude_session() {
     done <<< "$output"
 
     # Detect usage limit (daily or weekly — same message format from Claude)
-    if echo "$output" | grep -qi "hit your limit"; then
+    if is_limit_message "$output"; then
         log_message "⚠️  Usage limit hit"
         if parse_limit_reset_epoch "$output"; then
             local reset_display
@@ -396,6 +403,15 @@ main() {
     # Main loop
     while true; do
         skip_scheduling=false  # reset each iteration
+
+        # After a limit sleep or failed ping, ccusage may show a phantom block created by
+        # the rejected message itself (2026-12-15: 16:00-21:00 block from a refused ping).
+        # Renew directly instead of trusting it.
+        if [ "$FORCE_RENEW" = "true" ]; then
+            FORCE_RENEW=false
+            log_message "Forced renewal — ignoring ccusage block state..."
+            skip_scheduling=true
+        fi
 
         # Check if we should schedule next day restart first
         if should_restart_tomorrow; then
@@ -540,6 +556,7 @@ main() {
             SLEEP_PID=""
             LIMIT_RESET_EPOCH=0
             rm -f "$LIMIT_RESET_FILE"
+            FORCE_RENEW=true
             continue
         fi
 
@@ -614,14 +631,18 @@ main() {
             SLEEP_PID=""
             LIMIT_RESET_EPOCH=0
             rm -f "$LIMIT_RESET_FILE"
+            FORCE_RENEW=true
         else
-            log_message "❌ Failed to create Claude session"
-            sleep 60  # Brief pause before looping back on session start failure
+            log_message "❌ Failed to create Claude session — retrying in 5 minutes"
+            FORCE_RENEW=true
+            sleep 300
         fi
 
         # Loop back to top: query ccusage for the next block's endTime
     done
 }
 
-# Start the daemon
-main
+# Start the daemon (only when executed directly, so tests can source the functions)
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main
+fi
