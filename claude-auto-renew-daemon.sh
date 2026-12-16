@@ -19,6 +19,8 @@ LIMIT_RESET_EPOCH=0
 # ping carried no resetsAt, so fall back to ccusage scheduling).
 SERVER_RESET_EPOCH=""
 SERVER_RESET_SUPPORTED="unknown"
+MIN_PING_INTERVAL=300   # never ping more often than this (guards against a tight loop)
+LAST_PING_EPOCH=0
 FORCE_RENEW=false  # when true, next loop iteration renews without consulting ccusage blocks
 
 # Load shared library
@@ -237,6 +239,18 @@ parse_limit_reset_epoch() {
 
 # Function to start Claude session
 start_claude_session() {
+    # Safety net: whatever the scheduler decides, never ping faster than MIN_PING_INTERVAL
+    local since_last=$(( $(date +%s) - LAST_PING_EPOCH ))
+    if [ "$since_last" -lt "$MIN_PING_INTERVAL" ]; then
+        local pause=$(( MIN_PING_INTERVAL - since_last ))
+        log_message "Last ping was ${since_last}s ago — waiting ${pause}s (minimum interval ${MIN_PING_INTERVAL}s)"
+        sleep "$pause" &
+        SLEEP_PID=$!
+        wait "$SLEEP_PID" 2>/dev/null
+        SLEEP_PID=""
+    fi
+    LAST_PING_EPOCH=$(date +%s)
+
     log_message "Starting Claude session for renewal (model: $RENEWAL_MODEL)..."
     
     if ! command -v claude &> /dev/null; then
@@ -306,8 +320,9 @@ start_claude_session() {
 
     if [ $result -eq 0 ] || [ $result -eq 124 ]; then  # 124 is timeout exit code
         log_message "Claude session process completed with message: $selected_message"
-        # A successful ping with no usable resetsAt means this CLI/jq can't supply it: use ccusage
-        if [ -z "$SERVER_RESET_EPOCH" ] && [ "$SERVER_RESET_SUPPORTED" != "true" ]; then
+        # A successful ping with no usable resetsAt means the server time is unavailable right
+        # now (CLI change, no jq): use ccusage. A later ping that carries it switches back.
+        if [ -z "$SERVER_RESET_EPOCH" ]; then
             SERVER_RESET_SUPPORTED="false"
             log_message "⚠️  No server reset time in claude output — falling back to ccusage scheduling"
         fi

@@ -30,6 +30,12 @@ eq "extracts reply text from stream-json" "$(extract_result_text "$STREAM")" "He
 eq "extracts reply text from json array"  "$(extract_result_text "$ARRAY")"  "Hey! 👋 What would you like to work on today?"
 eq "falls back to raw text when not JSON" "$(extract_result_text "plain text")" "plain text"
 
+# JSON without a result event (e.g. killed by timeout) must NOT be dumped raw into the log
+NORES=$'{"type":"system","subtype":"init","cwd":"/home/secret/project","session_id":"abc"}'
+out=$(extract_result_text "$NORES")
+case "$out" in *secret*|*session_id*) bad "JSON without result is not logged raw";; *) ok "JSON without result is not logged raw";; esac
+[ -n "$out" ] && ok "JSON without result yields a summary line" || bad "JSON without result yields a summary line"
+
 # --- plausibility: reject past / absurd epochs ---
 server_reset_is_plausible 1797447600 "$NOW" && ok "accepts reset 4h56m ahead" || bad "accepts reset 4h56m ahead"
 server_reset_is_plausible 1797429000 "$NOW" && bad "rejects reset in the past" || ok "rejects reset in the past"
@@ -48,6 +54,36 @@ SERVER_RESET_EPOCH=$(( $(date +%s) - 10 ))
 eq "past/unknown reset -> renew now (0)" "$(get_renewal_target_epoch)" 0
 SERVER_RESET_EPOCH=""
 eq "no known reset -> renew now (0)" "$(get_renewal_target_epoch)" 0
+
+# --- start_claude_session with a fake `claude` on PATH ---
+FAKEBIN=$(mktemp -d)
+cat > "$FAKEBIN/claude" <<'FAKE'
+#!/bin/bash
+cat > /dev/null
+if [ "$FAKE_MODE" = "event" ]; then
+    echo "$FAKE_EVENT"
+fi
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+FAKE
+chmod +x "$FAKEBIN/claude"
+export PATH="$FAKEBIN:$PATH"
+export FAKE_EVENT="$(echo "$EVENT" | sed "s/1797447600/$(( $(date +%s) + 9000 ))/g")"
+MIN_PING_INTERVAL=0; export FAKE_MODE=event
+
+# A later successful ping WITHOUT a reset time must switch to ccusage mode (no tight ping loop)
+FAKE_MODE=event; SERVER_RESET_SUPPORTED=unknown; start_claude_session >/dev/null
+eq "ping with event -> supported=true" "$SERVER_RESET_SUPPORTED" true
+FAKE_MODE=none; start_claude_session >/dev/null
+eq "later ping without event -> supported=false" "$SERVER_RESET_SUPPORTED" false
+eq "later ping without event -> epoch cleared" "$SERVER_RESET_EPOCH" ""
+FAKE_MODE=event; start_claude_session >/dev/null
+eq "good ping restores supported=true" "$SERVER_RESET_SUPPORTED" true
+
+# Minimum interval between pings is enforced
+MIN_PING_INTERVAL=2; LAST_PING_EPOCH=$(date +%s)
+t0=$(date +%s); FAKE_MODE=event start_claude_session >/dev/null; t1=$(date +%s)
+[ $(( t1 - t0 )) -ge 2 ] && ok "enforces minimum ping interval" || bad "enforces minimum ping interval (waited $((t1-t0))s)"
+rm -rf "$FAKEBIN"
 
 echo; echo "Passed: $PASS  Failed: $FAIL"
 [ "$FAIL" -eq 0 ]

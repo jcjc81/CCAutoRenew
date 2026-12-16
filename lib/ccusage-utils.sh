@@ -196,12 +196,20 @@ parse_server_reset_epoch() {
     printf '%s\n' "$epoch"
 }
 
-# Print the assistant's reply text from claude's JSON output; raw input if it is not JSON.
+# Print the assistant's reply text from claude's JSON output. Plain (non-JSON) output is
+# returned as is. JSON with no result event (e.g. killed by timeout) is NOT dumped raw: the
+# init event carries paths and session details that must not land in the log, so print a
+# one-line summary plus any plain-text lines (stderr warnings such as "Not logged in").
 extract_result_text() {
     local text
     text=$(_claude_json_query '.. | objects | select(.type? == "result") | .result // empty' "$1")
     if [ -n "$text" ]; then
         printf '%s\n' "$text"
+    elif printf '%s\n' "$1" | grep -qE '^[[{]'; then
+        local types
+        types=$(_claude_json_query '.. | objects | .type? // empty' "$1" | sort -u | paste -sd, -)
+        printf '(no result event in claude output; event types: %s)\n' "${types:-unparseable}"
+        printf '%s\n' "$1" | grep -vE '^[[{]' | grep -v '^[[:space:]]*$'
     else
         printf '%s\n' "$1"
     fi
