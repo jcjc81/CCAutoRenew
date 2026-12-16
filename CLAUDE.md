@@ -18,6 +18,8 @@ Daemon that automatically renews Claude Code 5-hour billing blocks by sending a 
 ./test-quick.sh                    # fast smoke test (14 checks, ~5s)
 ./test-limit-handling.sh           # limit detection/parsing (verbatim captured message)
 ./test-server-reset.sh             # server reset-time parsing, scheduling, verification
+./test-window-log.sh               # window sample log + report
+./window-report.sh                 # how the server places 5-hour windows (needs a few days of data)
 ./test-start-time-feature.sh       # comprehensive integration tests
 ```
 
@@ -53,6 +55,7 @@ The manager launches the daemon via `nohup` and communicates through state files
 | `~/.claude-auto-renew-message` | Custom renewal message |
 | `~/.claude-auto-renew-renew-on-start` | Marker: renew immediately on next active iteration |
 | `~/.claude-auto-renew-limit-reset` | Persisted limit reset epoch (survives crash, cleared on graceful stop) |
+| `~/.claude-auto-renew-windows.jsonl` | One line per ping: `ping_at`, `reset_at` (server), `utilization` (fraction), `prev_reset_at`, `opener` (ping/other/same/unknown). Epochs only, mode 600. Read with `./window-report.sh` |
 | `~/.claude-last-activity` | Timestamp of last successful renewal |
 
 ## Git

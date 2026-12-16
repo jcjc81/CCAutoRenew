@@ -11,6 +11,13 @@ DAEMON_STATE_FILE="$HOME/.claude-auto-renew-state"
 # the displayed renewal time matches the real one.
 RENEWAL_BUFFER=60
 
+# Window sample log: one JSON line per renewal ping (epochs and numbers only, no content).
+# Used to learn how the server places 5-hour windows; read by window-report.sh.
+WINDOW_LOG_FILE="$HOME/.claude-auto-renew-windows.jsonl"
+# A new window whose utilization is at or below this fraction is attributed to our ping
+# (the Haiku ping itself costs a little, so 0 is not expected).
+WINDOW_OPENER_MAX_UTIL="0.02"
+
 # Global variables set by get_remaining_time()
 TIMING_SOURCE=""
 REMAINING_SECONDS=0
@@ -199,6 +206,53 @@ parse_server_reset_epoch() {
     epoch=$(_claude_json_query '.. | objects | (.unifiedWindows.five_hour.resetsAt? // (select(.rateLimitType? == "five_hour") | .resetsAt?)) | select(. != null)' "$1" | tail -1)
     [ -n "$epoch" ] || return 1
     printf '%s\n' "$epoch"
+}
+
+# Print the five_hour utilization (a FRACTION: 0.03 = 3%) from claude's JSON output.
+parse_server_utilization() {
+    local util
+    util=$(_claude_json_query '.. | objects | .unifiedWindows.five_hour.utilization? | select(. != null)' "$1" | tail -1)
+    [ -n "$util" ] || return 1
+    printf '%s\n' "$util"
+}
+
+# Append one sample to WINDOW_LOG_FILE. Args: ping_at reset_at [utilization]
+# opener: ping    = window changed after the previous one ended, at low utilization
+#                   (our ping was most likely its first message)
+#         other   = window changed after the previous one ended, but already used
+#         same    = same window as the previous sample
+#         unknown = first sample, missing utilization, or a change before the previous end
+# Returns: 0 written (or jq missing: silently skipped), 1 invalid input.
+log_window_sample() {
+    local ping_at="$1" reset_at="$2" util="${3:-}"
+    [[ "$ping_at" =~ ^[0-9]+$ ]] && [[ "$reset_at" =~ ^[0-9]+$ ]] || return 1
+    command -v jq &> /dev/null || return 0
+    [[ "$util" =~ ^[0-9]*\.?[0-9]+$ ]] || util=null
+
+    local prev=null
+    if [ -s "$WINDOW_LOG_FILE" ]; then
+        prev=$(tail -n 1 "$WINDOW_LOG_FILE" | jq -r '.reset_at // "null"' 2>/dev/null)
+        [[ "$prev" =~ ^[0-9]+$ ]] || prev=null
+    fi
+
+    local opener=unknown
+    if [ "$prev" != null ]; then
+        if [ "$reset_at" = "$prev" ]; then
+            opener=same
+        elif [ "$prev" -le "$ping_at" ] && [ "$util" != null ]; then
+            if awk -v u="$util" -v m="$WINDOW_OPENER_MAX_UTIL" 'BEGIN{exit !(u+0 <= m+0)}'; then
+                opener=ping
+            else
+                opener=other
+            fi
+        fi
+    fi
+
+    ( umask 077
+      jq -nc --argjson ping_at "$ping_at" --argjson reset_at "$reset_at" \
+             --argjson utilization "$util" --argjson prev_reset_at "$prev" --arg opener "$opener" \
+             '{ping_at:$ping_at,reset_at:$reset_at,utilization:$utilization,prev_reset_at:$prev_reset_at,opener:$opener}' \
+             >> "$WINDOW_LOG_FILE" )
 }
 
 # Print the assistant's reply text from claude's JSON output. Plain (non-JSON) output is

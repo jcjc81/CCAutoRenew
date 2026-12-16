@@ -279,7 +279,8 @@ start_claude_session() {
     # Unset CLAUDECODE to allow renewal from within an existing Claude session.
     local output
     # -p + stream-json emits a rate_limit_event carrying the server's real reset time.
-    local raw_output
+    local raw_output ping_sent
+    ping_sent=$(date +%s)
     raw_output=$(unset CLAUDECODE; echo "$selected_message" | timeout 30 claude --model "$RENEWAL_MODEL" -p --output-format stream-json --verbose 2>&1)
     local result=$?
     output=$(extract_result_text "$raw_output")
@@ -290,6 +291,7 @@ start_claude_session() {
     if server_epoch=$(parse_server_reset_epoch "$raw_output") && server_reset_is_plausible "$server_epoch" "$(date +%s)"; then
         SERVER_RESET_EPOCH="$server_epoch"
         SERVER_RESET_SUPPORTED="true"
+        log_window_sample "$ping_sent" "$server_epoch" "$(parse_server_utilization "$raw_output")" || true
     fi
 
     # Log each output line with a timestamp prefix
