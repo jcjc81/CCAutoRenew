@@ -266,8 +266,8 @@ get_next_renewal_estimate() {
     local minutes=$(((remaining_secs % 3600) / 60))
     NEXT_RENEWAL_REMAINING="${hours}h ${minutes}m"
 
-    # Renewal fires 5 min past the window end (BLOCK_END_EPOCH = server-reported reset time)
-    local next_renewal_epoch=$(( BLOCK_END_EPOCH + 300 ))
+    # Renewal fires RENEWAL_BUFFER past the window end (BLOCK_END_EPOCH = server-reported reset time)
+    local next_renewal_epoch=$(( BLOCK_END_EPOCH + RENEWAL_BUFFER ))
     NEXT_RENEWAL_TIME=$(date -d "@$next_renewal_epoch" '+%H:%M' 2>/dev/null || date -r "$next_renewal_epoch" '+%H:%M')
 }
 
@@ -303,8 +303,8 @@ generate_day_plan() {
     read_state_file
 
     if [ -n "$BLOCK_END_EPOCH" ]; then
-        # First renewal is 5 min past the window end (server-reported reset time)
-        local first_renewal=$(( BLOCK_END_EPOCH + 300 ))
+        # First renewal is RENEWAL_BUFFER past the window end (server-reported reset time)
+        local first_renewal=$(( BLOCK_END_EPOCH + RENEWAL_BUFFER ))
 
         current_renewal=$first_renewal
         local is_first_renewal=true

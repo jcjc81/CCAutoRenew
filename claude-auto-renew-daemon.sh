@@ -194,7 +194,7 @@ is_limit_message() {
 }
 
 # Parse the limit reset time from Claude's "hit your ... limit" output.
-# Sets LIMIT_RESET_EPOCH to 5 minutes past the detected reset time.
+# Sets LIMIT_RESET_EPOCH to RENEWAL_BUFFER seconds past the detected reset time.
 # Returns: 0 on success, 1 if message not found or time unparseable.
 parse_limit_reset_epoch() {
     local output="$1"
@@ -233,7 +233,7 @@ parse_limit_reset_epoch() {
         return 1
     fi
 
-    LIMIT_RESET_EPOCH=$(( reset_epoch + 300 ))
+    LIMIT_RESET_EPOCH=$(( reset_epoch + RENEWAL_BUFFER ))
     return 0
 }
 
@@ -308,7 +308,7 @@ start_claude_session() {
         if parse_limit_reset_epoch "$limit_text"; then
             local reset_display
             reset_display=$(date -d "@$LIMIT_RESET_EPOCH" '+%Y-%m-%d %H:%M' 2>/dev/null)
-            log_message "   Limit resets at: $reset_display — renewal scheduled for 5 min after"
+            log_message "   Limit resets at: $reset_display — renewal scheduled for ${RENEWAL_BUFFER}s after"
             echo "$LIMIT_RESET_EPOCH" > "$LIMIT_RESET_FILE"
         else
             log_message "   Could not parse reset time — will retry in 1 hour"
@@ -335,10 +335,10 @@ start_claude_session() {
 }
 
 # Determine the target epoch for the next renewal.
-# Preferred: 5 minutes past the SERVER-reported window end (SERVER_RESET_EPOCH, from the
+# Preferred: RENEWAL_BUFFER seconds past the SERVER-reported window end (SERVER_RESET_EPOCH, from the
 # last ping). The server does not align windows to the hour (resets seen at 16:20, 02:30,
 # 03:00), so ccusage's hour-floored block end can be wrong by up to an hour.
-# Fallback (SERVER_RESET_SUPPORTED=false): ccusage block end + 5 minutes, retrying every
+# Fallback (SERVER_RESET_SUPPORTED=false): ccusage block end + RENEWAL_BUFFER, retrying every
 # 5 minutes if ccusage is unavailable.
 # Returns: target epoch via echo, or 0 if no known window (renew immediately)
 get_renewal_target_epoch() {
@@ -347,7 +347,7 @@ get_renewal_target_epoch() {
         now_ts=$(date +%s)
         if [[ "$SERVER_RESET_EPOCH" =~ ^[0-9]+$ ]] && [ "$SERVER_RESET_EPOCH" -gt "$now_ts" ]; then
             write_state_file "$SERVER_RESET_EPOCH"
-            echo $(( SERVER_RESET_EPOCH + 300 ))
+            echo $(( SERVER_RESET_EPOCH + RENEWAL_BUFFER ))
         else
             echo "0"   # no known window: ping now; the reply tells us the real reset time
         fi
@@ -363,8 +363,8 @@ get_renewal_target_epoch() {
         local ret=$?
 
         if [ $ret -eq 0 ] && [ -n "$end_epoch" ]; then
-            # Active block found - target is 5 min past ccusage's block end time (fallback path)
-            local target=$(( end_epoch + 300 ))
+            # Active block found - target is RENEWAL_BUFFER past ccusage's block end time (fallback path)
+            local target=$(( end_epoch + RENEWAL_BUFFER ))
             write_state_file "$end_epoch"
             echo "$target"
             return 0
@@ -547,7 +547,7 @@ main() {
         if [ "$skip_scheduling" != "true" ]; then
             # === DETERMINE NEXT RENEWAL TIME ===
             # Query ccusage for the active block's endTime. Retries every 5 min on error.
-            # Target is 5 min past the server-reported window end (ccusage only as fallback).
+            # Target is RENEWAL_BUFFER past the server-reported window end (ccusage only as fallback).
             local target_epoch
             target_epoch=$(get_renewal_target_epoch)
 
@@ -577,7 +577,7 @@ main() {
                     fi
                 fi
 
-                # Sleep precisely until 5 minutes past the window end
+                # Sleep precisely until RENEWAL_BUFFER seconds past the window end
                 local now
                 now=$(date +%s)
                 local wait_seconds=$(( target_epoch - now ))
@@ -596,7 +596,7 @@ main() {
         # === RENEWAL ===
         log_message "=== Starting renewal ==="
 
-        # If a weekly limit reset is pending, sleep until 5 min past it
+        # If a weekly limit reset is pending, sleep until RENEWAL_BUFFER past it
         local now
         now=$(date +%s)
         if [ "$LIMIT_RESET_EPOCH" -gt "$now" ]; then
@@ -651,7 +651,7 @@ main() {
                     rm -f "$LIMIT_RESET_FILE"
                     log_message "=== Renewal sequence completed successfully ==="
                 else
-                    log_message "⚠️  Ping joined an existing window ending $srv_end_str (${srv_remaining_min} min left) — no new window yet; will renew 5 min after it ends"
+                    log_message "⚠️  Ping joined an existing window ending $srv_end_str (${srv_remaining_min} min left) — no new window yet; will renew ${RENEWAL_BUFFER}s after it ends"
                     date +%s > "$LAST_ACTIVITY_FILE"
                 fi
                 verified=true

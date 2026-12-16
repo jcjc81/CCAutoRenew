@@ -31,11 +31,11 @@ if is_limit_message "$OK_MSG"; then bad "ignores normal reply"; else ok "ignores
 now=$(date +%s)
 if parse_limit_reset_epoch "$REAL_MSG"; then
     ok "parses 5-hour message"
-    reset=$(( LIMIT_RESET_EPOCH - 300 ))
+    reset=$(( LIMIT_RESET_EPOCH - 60 ))
     local_time=$(TZ=Asia/Singapore date -d "@$reset" +%H:%M)
     [ "$local_time" = "16:20" ] && ok "reset resolves to 16:20 Asia/Singapore" || bad "reset resolves to 16:20 (got $local_time)"
     [ "$LIMIT_RESET_EPOCH" -gt "$now" ] && ok "reset epoch is in the future" || bad "reset epoch is in the future"
-    [ $(( LIMIT_RESET_EPOCH - now )) -le $(( 24*3600 + 300 )) ] && ok "reset within 24h" || bad "reset within 24h"
+    [ $(( LIMIT_RESET_EPOCH - now )) -le $(( 24*3600 + 60 )) ] && ok "reset within 24h" || bad "reset within 24h"
 else
     bad "parses 5-hour message"; bad "reset resolves to 16:20"; bad "reset epoch is in the future"; bad "reset within 24h"
 fi

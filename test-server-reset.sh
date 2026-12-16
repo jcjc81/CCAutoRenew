@@ -46,10 +46,11 @@ server_reset_is_plausible abc "$NOW" && bad "rejects non-numeric" || ok "rejects
 verify_server_window 1797447600 "$NOW" && ok "verified: 4h56m remaining" || bad "verified: 4h56m remaining"
 verify_server_window $((NOW + 25*60)) "$NOW" && bad "NOT verified: ping joined old window (25 min left)" || ok "NOT verified: ping joined old window (25 min left)"
 
-# --- scheduling: target = server reset + 300, no ccusage involved ---
+# --- scheduling: target = server reset + 1 min, no ccusage involved ---
+eq "renewal buffer is 60s" "$RENEWAL_BUFFER" 60
 SERVER_RESET_SUPPORTED=unknown
 SERVER_RESET_EPOCH=$(( $(date +%s) + 7200 ))
-eq "target is server reset + 5 min" "$(get_renewal_target_epoch)" "$(( SERVER_RESET_EPOCH + 300 ))"
+eq "target is server reset + 1 min" "$(get_renewal_target_epoch)" "$(( SERVER_RESET_EPOCH + 60 ))"
 SERVER_RESET_EPOCH=$(( $(date +%s) - 10 ))
 eq "past/unknown reset -> renew now (0)" "$(get_renewal_target_epoch)" 0
 SERVER_RESET_EPOCH=""

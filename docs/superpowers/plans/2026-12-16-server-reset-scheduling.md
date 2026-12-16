@@ -18,7 +18,7 @@ local derivation (hour floor, 10-minute floor) is correct.
 ## Design
 - Ping with `-p --output-format stream-json --verbose`; parse `resetsAt` (`parse_server_reset_epoch`)
   and the reply text (`extract_result_text`).
-- Schedule: next ping at `resetsAt + 300`. No known window -> ping now. The ping's own
+- Schedule: next ping at `resetsAt + RENEWAL_BUFFER` (60 s, changed from 300 s on request). No known window -> ping now. The ping's own
   `resetsAt` is the schedule, whether it opened a new window or joined an existing one.
 - Verify: server `resetsAt - now > 60 min` (same threshold as before). Otherwise log that the ping
   joined an old window ending HH:MM; the loop re-schedules after it.

@@ -6,6 +6,11 @@
 DAEMON_CONFIG_FILE="$HOME/.claude-auto-renew-daemon-config"
 DAEMON_STATE_FILE="$HOME/.claude-auto-renew-state"
 
+# Seconds after the window end at which the next renewal fires. The server reset time is
+# exact (resetsAt), so a small margin is enough. Shared by the daemon and the dashboard so
+# the displayed renewal time matches the real one.
+RENEWAL_BUFFER=60
+
 # Global variables set by get_remaining_time()
 TIMING_SOURCE=""
 REMAINING_SECONDS=0
