@@ -14,6 +14,11 @@ RENEWAL_MODEL="claude-haiku-4-5-20251001"
 RENEW_ON_START_FILE="$HOME/.claude-auto-renew-renew-on-start"
 LIMIT_RESET_FILE="$HOME/.claude-auto-renew-limit-reset"
 LIMIT_RESET_EPOCH=0
+# Server-reported end of the current 5-hour window (epoch), from the renewal ping's own
+# rate_limit_event. SERVER_RESET_SUPPORTED: unknown | true | false (false = a successful
+# ping carried no resetsAt, so fall back to ccusage scheduling).
+SERVER_RESET_EPOCH=""
+SERVER_RESET_SUPPORTED="unknown"
 FORCE_RENEW=false  # when true, next loop iteration renews without consulting ccusage blocks
 
 # Load shared library
@@ -259,8 +264,19 @@ start_claude_session() {
     # Output is captured (not piped raw) so we can detect limit messages and log cleanly.
     # Unset CLAUDECODE to allow renewal from within an existing Claude session.
     local output
-    output=$(unset CLAUDECODE; echo "$selected_message" | timeout 30 claude --model "$RENEWAL_MODEL" 2>&1)
+    # -p + stream-json emits a rate_limit_event carrying the server's real reset time.
+    local raw_output
+    raw_output=$(unset CLAUDECODE; echo "$selected_message" | timeout 30 claude --model "$RENEWAL_MODEL" -p --output-format stream-json --verbose 2>&1)
     local result=$?
+    output=$(extract_result_text "$raw_output")
+
+    # Record the server's window end (only if plausible); an implausible value is ignored
+    local server_epoch
+    SERVER_RESET_EPOCH=""
+    if server_epoch=$(parse_server_reset_epoch "$raw_output") && server_reset_is_plausible "$server_epoch" "$(date +%s)"; then
+        SERVER_RESET_EPOCH="$server_epoch"
+        SERVER_RESET_SUPPORTED="true"
+    fi
 
     # Log each output line with a timestamp prefix
     while IFS= read -r line; do
@@ -268,9 +284,14 @@ start_claude_session() {
     done <<< "$output"
 
     # Detect usage limit (daily or weekly — same message format from Claude)
-    if is_limit_message "$output"; then
+    # -p mode's limit-hit shape is unverified: also check the raw stream if the reply text lacks it
+    local limit_text="$output"
+    if ! is_limit_message "$output" && is_limit_message "$raw_output"; then
+        limit_text="$raw_output"
+    fi
+    if is_limit_message "$limit_text"; then
         log_message "⚠️  Usage limit hit"
-        if parse_limit_reset_epoch "$output"; then
+        if parse_limit_reset_epoch "$limit_text"; then
             local reset_display
             reset_display=$(date -d "@$LIMIT_RESET_EPOCH" '+%Y-%m-%d %H:%M' 2>/dev/null)
             log_message "   Limit resets at: $reset_display — renewal scheduled for 5 min after"
@@ -285,6 +306,11 @@ start_claude_session() {
 
     if [ $result -eq 0 ] || [ $result -eq 124 ]; then  # 124 is timeout exit code
         log_message "Claude session process completed with message: $selected_message"
+        # A successful ping with no usable resetsAt means this CLI/jq can't supply it: use ccusage
+        if [ -z "$SERVER_RESET_EPOCH" ] && [ "$SERVER_RESET_SUPPORTED" != "true" ]; then
+            SERVER_RESET_SUPPORTED="false"
+            log_message "⚠️  No server reset time in claude output — falling back to ccusage scheduling"
+        fi
         # Note: activity file updated only after verification
         return 0
     else
@@ -294,11 +320,25 @@ start_claude_session() {
 }
 
 # Determine the target epoch for the next renewal.
-# Claude billing blocks expire at the top of the hour. Target is 5 minutes
-# past that boundary, giving the new block time to be established.
-# Retries every 5 minutes if ccusage is unavailable.
-# Returns: target epoch via echo, or 0 if no active block (renew immediately)
+# Preferred: 5 minutes past the SERVER-reported window end (SERVER_RESET_EPOCH, from the
+# last ping). The server does not align windows to the hour (resets seen at 16:20, 02:30,
+# 03:00), so ccusage's hour-floored block end can be wrong by up to an hour.
+# Fallback (SERVER_RESET_SUPPORTED=false): ccusage block end + 5 minutes, retrying every
+# 5 minutes if ccusage is unavailable.
+# Returns: target epoch via echo, or 0 if no known window (renew immediately)
 get_renewal_target_epoch() {
+    if [ "$SERVER_RESET_SUPPORTED" != "false" ]; then
+        local now_ts
+        now_ts=$(date +%s)
+        if [[ "$SERVER_RESET_EPOCH" =~ ^[0-9]+$ ]] && [ "$SERVER_RESET_EPOCH" -gt "$now_ts" ]; then
+            write_state_file "$SERVER_RESET_EPOCH"
+            echo $(( SERVER_RESET_EPOCH + 300 ))
+        else
+            echo "0"   # no known window: ping now; the reply tells us the real reset time
+        fi
+        return 0
+    fi
+
     local attempt=0
     while true; do
         attempt=$((attempt + 1))
@@ -308,8 +348,7 @@ get_renewal_target_epoch() {
         local ret=$?
 
         if [ $ret -eq 0 ] && [ -n "$end_epoch" ]; then
-            # Active block found - target is 5 min past the block's end time
-            # Blocks always expire at the top of the hour, so end_epoch + 5 min
+            # Active block found - target is 5 min past ccusage's block end time (fallback path)
             local target=$(( end_epoch + 300 ))
             write_state_file "$end_epoch"
             echo "$target"
@@ -493,7 +532,7 @@ main() {
         if [ "$skip_scheduling" != "true" ]; then
             # === DETERMINE NEXT RENEWAL TIME ===
             # Query ccusage for the active block's endTime. Retries every 5 min on error.
-            # Claude blocks always expire at the top of the hour; we target 5 min past that.
+            # Target is 5 min past the server-reported window end (ccusage only as fallback).
             local target_epoch
             target_epoch=$(get_renewal_target_epoch)
 
@@ -523,7 +562,7 @@ main() {
                     fi
                 fi
 
-                # Sleep precisely until 5 minutes past the next hour boundary
+                # Sleep precisely until 5 minutes past the window end
                 local now
                 now=$(date +%s)
                 local wait_seconds=$(( target_epoch - now ))
@@ -560,7 +599,9 @@ main() {
             continue
         fi
 
-        if [ "$skip_scheduling" != "true" ]; then
+        if [ "$skip_scheduling" != "true" ] && [ "$SERVER_RESET_SUPPORTED" = "false" ]; then
+            # Legacy (ccusage) mode only. With server reset times the ping itself is the
+            # check: it is cheap, and ccusage can show an "active" block that is not one.
             # Skip renewal if any active billing block already exists
             get_block_end_epoch > /dev/null 2>&1
             if [ $? -eq 0 ]; then
@@ -580,6 +621,27 @@ main() {
             local attempt=0
             local retry_delay=30
             local verified=false
+
+            if [ -n "$SERVER_RESET_EPOCH" ]; then
+                # Authoritative: the ping's own rate_limit_event. No polling needed.
+                local srv_now srv_remaining_min srv_end_str
+                srv_now=$(date +%s)
+                srv_remaining_min=$(( (SERVER_RESET_EPOCH - srv_now) / 60 ))
+                srv_end_str=$(date -d "@$SERVER_RESET_EPOCH" '+%H:%M')
+                write_state_file "$SERVER_RESET_EPOCH"
+                if verify_server_window "$SERVER_RESET_EPOCH" "$srv_now"; then
+                    log_message "✅ Renewal verified! Server window ends $srv_end_str (${srv_remaining_min} min / $((srv_remaining_min/60))h $((srv_remaining_min%60))m remaining)"
+                    log_message "   Timing source: claude rate_limit_event (server-reported)"
+                    date +%s > "$LAST_ACTIVITY_FILE"
+                    rm -f "$LIMIT_RESET_FILE"
+                    log_message "=== Renewal sequence completed successfully ==="
+                else
+                    log_message "⚠️  Ping joined an existing window ending $srv_end_str (${srv_remaining_min} min left) — no new window yet; will renew 5 min after it ends"
+                    date +%s > "$LAST_ACTIVITY_FILE"
+                fi
+                verified=true
+                max_retries=0   # skip the ccusage polling loop below
+            fi
 
             while [ $attempt -lt $max_retries ] && [ "$verified" = false ]; do
                 attempt=$((attempt + 1))
@@ -614,7 +676,7 @@ main() {
             done
 
             if [ "$verified" = true ]; then
-                log_message "=== Renewal sequence completed successfully ==="
+                [ -n "$SERVER_RESET_EPOCH" ] || log_message "=== Renewal sequence completed successfully ==="
             else
                 log_message "=== Renewal sequence failed after $max_retries verification attempts ==="
                 log_message "⚠️  Session may still be active - check manually with 'ccusage blocks'"

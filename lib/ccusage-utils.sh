@@ -167,6 +167,64 @@ verify_session_active() {
     return 0
 }
 
+# --- Server-reported window (authoritative) -------------------------------------
+# `claude -p --output-format stream-json --verbose` emits a rate_limit_event whose
+# rate_limit_info.unifiedWindows.five_hour.resetsAt is the SERVER's 5-hour reset time
+# (Unix epoch). ccusage cannot reproduce it: it floors block starts to the hour, the
+# server does not (observed resets 16:20, 02:30, 03:00).
+
+# Run a jq filter over claude's JSON output (stream-json lines or a single JSON value).
+# Non-JSON lines (warnings merged from stderr) are dropped on retry so they cannot
+# hide the events. Prints jq output; returns 1 if jq is missing or nothing was produced.
+_claude_json_query() {
+    local filter="$1" input="$2" out
+    command -v jq &> /dev/null || return 1
+    out=$(printf '%s\n' "$input" | jq -r "$filter" 2>/dev/null)
+    if [ -z "$out" ]; then
+        out=$(printf '%s\n' "$input" | grep -E '^[[{]' | jq -r "$filter" 2>/dev/null)
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s\n' "$out"
+}
+
+# Print the five_hour resetsAt epoch found in claude's JSON output (last one wins).
+# Returns: 0 and prints epoch, 1 if absent.
+parse_server_reset_epoch() {
+    local epoch
+    epoch=$(_claude_json_query '.. | objects | (.unifiedWindows.five_hour.resetsAt? // (select(.rateLimitType? == "five_hour") | .resetsAt?)) | select(. != null)' "$1" | tail -1)
+    [ -n "$epoch" ] || return 1
+    printf '%s\n' "$epoch"
+}
+
+# Print the assistant's reply text from claude's JSON output; raw input if it is not JSON.
+extract_result_text() {
+    local text
+    text=$(_claude_json_query '.. | objects | select(.type? == "result") | .result // empty' "$1")
+    if [ -n "$text" ]; then
+        printf '%s\n' "$text"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+# A reset epoch is plausible if numeric, in the future, and within 5h15m of now.
+# Args: epoch now
+server_reset_is_plausible() {
+    local epoch="$1" now="$2"
+    [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
+    [ "$epoch" -gt "$now" ] || return 1
+    [ $(( epoch - now )) -le 18900 ] || return 1
+    return 0
+}
+
+# A renewal counts only if the server window has >60 min left (same threshold as the
+# ccusage check). Less means the ping joined an old window that is about to end.
+# Args: reset_epoch now
+verify_server_window() {
+    local reset="$1" now="$2"
+    [ $(( reset - now )) -gt 3600 ]
+}
+
 # Write block end epoch to state file (read by dashboard)
 write_state_file() {
     local end_epoch="$1"
