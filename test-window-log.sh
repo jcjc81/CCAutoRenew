@@ -61,16 +61,18 @@ REPORT="$SCRIPT_DIR/window-report.sh"
 SAMPLE=$(mktemp)
 mk() { jq -nc --argjson p "$1" --argjson r "$2" --arg o "$3" '{ping_at:$p,reset_at:$r,utilization:0.01,prev_reset_at:null,opener:$o}'; }
 # start = reset - 18000.  A: start on the hour, ping 300s after   -> hour
-# B: start 20:30 past hour, ping 30s after                        -> tracks ping
+# B: start 20:30 past hour, ping 3s after                         -> tracks ping
+# D: start on the hour, ping 60s after (the daemon's real pattern)    -> hour (NOT tracks ping)
 # C: start 20:00 past hour, ping 600s after                       -> 10-minute mark
 S_A=1797447600;           mk $((S_A + 300))  $((S_A + 18000)) ping  >> "$SAMPLE"
-S_B=$((1797447600 + 1230)); mk $((S_B + 30))   $((S_B + 18000)) ping  >> "$SAMPLE"
+S_B=$((1797447600 + 1230)); mk $((S_B + 3))    $((S_B + 18000)) ping  >> "$SAMPLE"
 S_C=$((1797447600 + 1200)); mk $((S_C + 600))  $((S_C + 18000)) ping  >> "$SAMPLE"
+S_D=1797465600;           mk $((S_D + 60))   $((S_D + 18000)) ping  >> "$SAMPLE"
 mk 1797500000 1797518000 other >> "$SAMPLE"
 out=$("$REPORT" "$SAMPLE" 2>&1)
-case "$out" in *"ping-opened windows: 3"*) ok "report counts ping-opened windows";; *) bad "report counts ping-opened windows";; esac
-case "$out" in *"tracks ping time (±120s): 1"*) ok "report: tracks ping time = 1";; *) bad "report: tracks ping time = 1";; esac
-case "$out" in *"start on the hour: 1"*) ok "report: start on the hour = 1";; *) bad "report: start on the hour = 1";; esac
+case "$out" in *"ping-opened windows: 4"*) ok "report counts ping-opened windows";; *) bad "report counts ping-opened windows";; esac
+case "$out" in *"tracks ping time (±10s): 1"*) ok "report: tracks ping time = 1";; *) bad "report: tracks ping time = 1";; esac
+case "$out" in *"start on the hour: 2"*) ok "report: start on the hour = 2 (60s offset is not tracking)";; *) bad "report: start on the hour = 2 (60s offset is not tracking)";; esac
 case "$out" in *"start on a 10-minute mark: 1"*) ok "report: 10-minute mark = 1";; *) bad "report: 10-minute mark = 1";; esac
 case "$out" in *"other opener (not counted): 1"*) ok "report: non-ping rows listed, not counted";; *) bad "report: non-ping rows listed, not counted";; esac
 "$REPORT" /nonexistent >/dev/null 2>&1 && bad "report fails on missing file" || ok "report fails on missing file"

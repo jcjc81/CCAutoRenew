@@ -4,7 +4,7 @@
 #
 # Window start is derived as reset_at - 5h (assumes 5-hour windows). For windows our ping
 # opened, ping_at is the first message, so (start - ping_at) shows any snapping:
-#   tracks ping time = start within 120s of the ping (no snapping)
+#   tracks ping time = start within 10s (message latency only) of the ping (no snapping)
 #   on the hour / on a 10-minute mark = start is aligned although the ping was not
 # Rows with another opener are listed but not counted: we do not know their first message.
 
@@ -22,12 +22,12 @@ jq -r '
 echo
 jq -rs '
   map(select(.opener == "ping") | (.reset_at - 18000) as $s | {off: (.ping_at - $s), s: $s}) as $p
-  | ($p | map(select((.off | fabs) <= 120)) | length) as $track
-  | ($p | map(select((.off | fabs) > 120 and (.s % 3600) == 0)) | length) as $hour
-  | ($p | map(select((.off | fabs) > 120 and (.s % 3600) != 0 and (.s % 600) == 0)) | length) as $ten
+  | ($p | map(select((.off | fabs) <= 10)) | length) as $track
+  | ($p | map(select((.off | fabs) > 10 and (.s % 3600) == 0)) | length) as $hour
+  | ($p | map(select((.off | fabs) > 10 and (.s % 3600) != 0 and (.s % 600) == 0)) | length) as $ten
   | ($p | length) as $n
   | "ping-opened windows: \($n)",
-    "  tracks ping time (±120s): \($track)",
+    "  tracks ping time (±10s): \($track)",
     "  start on the hour: \($hour)",
     "  start on a 10-minute mark: \($ten)",
     "  other: \($n - $track - $hour - $ten)",
