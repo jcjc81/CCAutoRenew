@@ -46,5 +46,41 @@ if parse_limit_reset_epoch "$WEEKLY_MSG"; then ok "parses weekly message with da
 # --- non-limit text must not parse ---
 if parse_limit_reset_epoch "$OK_MSG"; then bad "rejects non-limit text"; else ok "rejects non-limit text"; fi
 
+# --- parsing: month-and-day form, against a fixed clock ---
+# FAKE_NOW overrides only `date +%s`; every other date call goes to the real binary.
+sg() { TZ=Asia/Singapore command date -d "$1" +%s; }
+date() {
+    if [ $# -eq 1 ] && [ "$1" = "+%s" ]; then echo "$FAKE_NOW"; else command date "$@"; fi
+}
+expect_reset() {   # name, now, message, expected reset (Asia/Singapore)
+    FAKE_NOW=$(sg "$2")
+    if parse_limit_reset_epoch "$3"; then
+        local got
+        got=$(TZ=Asia/Singapore command date -d "@$(( LIMIT_RESET_EPOCH - RENEWAL_BUFFER ))" '+%F %H:%M')
+        [ "$got" = "$4" ] && ok "$1" || bad "$1 (got $got, want $4)"
+    else
+        bad "$1 (did not parse)"
+    fi
+}
+expect_unparsed() {   # name, now, message
+    FAKE_NOW=$(sg "$2")
+    if parse_limit_reset_epoch "$3"; then
+        bad "$1 (got $(TZ=Asia/Singapore command date -d "@$LIMIT_RESET_EPOCH" '+%F %H:%M'))"
+    else
+        ok "$1"
+    fi
+}
+weekly() { echo "You've hit your weekly limit · resets $1 (Asia/Singapore)"; }
+
+# Verbatim from the daemon log, 2026-12-21 06:03
+expect_reset "parses dated weekly message with comma" \
+    "2026-12-21 06:03:39" "$(weekly 'Dec 22, 7am')" "2026-12-22 07:00"
+expect_reset "dated reset in the new year rolls the year over" \
+    "2026-12-28 09:00" "$(weekly 'Jan 2, 7am')" "2027-01-02 07:00"
+# A date that has just passed must not turn into a sleep of a day or a year
+expect_unparsed "just-passed date is not pushed into the future" \
+    "2026-12-22 07:30" "$(weekly 'Dec 22, 7am')"
+unset -f date
+
 echo; echo "Passed: $PASS  Failed: $FAIL"
 [ "$FAIL" -eq 0 ]

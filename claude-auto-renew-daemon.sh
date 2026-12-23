@@ -206,7 +206,8 @@ parse_limit_reset_epoch() {
 
     # Extract: "resets Monday 12pm (Asia/Singapore)" → reset_str="Monday 12pm", timezone="Asia/Singapore"
     local reset_str
-    reset_str=$(echo "$output" | grep -oi 'resets [^(]*' | sed 's/resets //' | xargs)
+    # The comma in "Dec 22, 7am" is dropped: GNU date rejects it
+    reset_str=$(echo "$output" | grep -oi 'resets [^(]*' | sed 's/resets //' | tr -d ',' | xargs)
     local timezone
     timezone=$(echo "$output" | grep -oP '(?<=\()[^)]+(?=\))' | head -1)
 
@@ -218,12 +219,22 @@ parse_limit_reset_epoch() {
     local reset_epoch=0
 
     # Try candidate interpretations in order; take first that resolves to a future time.
-    # Handles: "12pm", "Monday 12pm", "Mar 10 12pm", etc.
     local candidates=("$reset_str" "next $reset_str" "tomorrow $reset_str")
+    local latest=0   # reject a candidate later than this epoch (0 = no cap)
+    local month_day='^((jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* +[0-9]{1,2}) +(.+)$'
+    if [[ "${reset_str,,}" =~ $month_day ]]; then
+        # "Jan 2 7am": try this year, then next year (a December message can name January).
+        # "next"/"tomorrow" do not apply to a calendar date. The cap stops a date that has
+        # just passed from becoming a year-long sleep; dated resets are at most weekly.
+        local date_part="${BASH_REMATCH[1]}" time_part="${BASH_REMATCH[3]}" year
+        year=$(TZ="$timezone" date -d "@$now" +%Y)
+        candidates=("$date_part $year $time_part" "$date_part $((year + 1)) $time_part")
+        latest=$(( now + 8 * 86400 ))
+    fi
     for candidate in "${candidates[@]}"; do
         local epoch
         epoch=$(TZ="$timezone" date -d "$candidate" +%s 2>/dev/null)
-        if [ -n "$epoch" ] && [ "$epoch" -gt "$now" ]; then
+        if [ -n "$epoch" ] && [ "$epoch" -gt "$now" ] && { [ "$latest" -eq 0 ] || [ "$epoch" -le "$latest" ]; }; then
             reset_epoch=$epoch
             break
         fi
