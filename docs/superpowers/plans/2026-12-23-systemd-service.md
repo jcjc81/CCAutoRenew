@@ -91,11 +91,26 @@ Add to `lib/ccusage-utils.sh`:
 `/proc` is Linux-only; the README also mentions macOS, so fall back to `ps -p "$pid" -o args=`
 there if macOS matters.
 
-## 3. Cutover
+## 3. `stop-daemon.sh` and CLAUDE.md
+
+`stop-daemon.sh` runs `pkill`, then `pkill -9` after 1s. A plain kill is deferred during a
+foreground `sleep`, so the `-9` counts as a crash and the service returns. Before the `pkill`:
+
+```diff
++# Stop through the manager first, which stops the systemd service if installed
++"$(cd "$(dirname "$0")" && pwd)/claude-daemon-manager.sh" stop || true
++
+ # Kill all instances of the daemon script
+```
+
+CLAUDE.md: rewrite the `nohup` sentence and the "does not control the service yet" paragraph.
+
+## 4. Cutover
 
 1. Stop the running daemon (`kill`, started 2026-12-22 11:21).
 2. `systemctl --user start claude-auto-renew`.
-3. Check: MainPID matches the PID file, the log shows "Renewal verified", SIGKILL brings
+3. Check: MainPID matches the PID file, the log shows "Renewal verified" or "Ping joined an existing window" (expected
+   when under 60 minutes remain), SIGKILL brings
    it back, `manager stop` stays stopped for over 60s, `manager start` recovers.
 
 ## Not covered
