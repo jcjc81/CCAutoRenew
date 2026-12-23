@@ -31,14 +31,19 @@ In `start_daemon`:
 +    fi
 ```
 
-At the top of `stop_daemon`:
+At the top of `stop_daemon`. `systemctl stop` runs whenever the unit is installed, because
+`is-active` is false while the unit waits out `RestartSec`, and it would then come back:
 
 ```diff
  stop_daemon() {
-+    if use_systemd && systemctl --user is-active --quiet "$SERVICE_NAME"; then
++    if use_systemd; then
 +        print_status "Stopping $SERVICE_NAME service..."
-+        systemctl --user stop "$SERVICE_NAME" && print_status "Daemon stopped successfully"
-+        return
++        systemctl --user stop "$SERVICE_NAME"
++        # A daemon started by hand is outside the service: fall through to stop it
++        if ! daemon_pid_alive; then
++            print_status "Daemon stopped successfully"
++            return 0
++        fi
 +    fi
      if [ ! -f "$PID_FILE" ]; then
 ```
@@ -46,15 +51,45 @@ At the top of `stop_daemon`:
 Test first: `test-service.sh` with a temporary `HOME` and a stub `systemctl` that records
 its arguments.
 
-## 2. `claude-auto-renew-daemon.sh`: stale PID check in `main()`
+## 2. Stale PID check (daemon and manager)
 
-Why: after a hard power-off the PID file survives, and a reused PID would block autostart.
+Why: after a hard power-off the PID file survives. A reused PID would block autostart,
+`manager start` would refuse to start, and `manager stop` would kill an unrelated process.
+
+Add to `lib/ccusage-utils.sh`:
+
+```diff
++# True only if the PID file names a live process that is this daemon
++daemon_pid_alive() {
++    local pid
++    pid=$(cat "$HOME/.claude-auto-renew-daemon.pid" 2>/dev/null) || return 1
++    kill -0 "$pid" 2>/dev/null && grep -qa 'claude-auto-renew-daemon' "/proc/$pid/cmdline" 2>/dev/null
++}
+```
+
+`claude-auto-renew-daemon.sh`, `main()`:
 
 ```diff
 -        if kill -0 "$OLD_PID" 2>/dev/null; then
-+        if kill -0 "$OLD_PID" 2>/dev/null &&
-+           grep -qa 'claude-auto-renew-daemon' "/proc/$OLD_PID/cmdline" 2>/dev/null; then
++        if daemon_pid_alive; then
 ```
+
+`claude-daemon-manager.sh`, the four PID checks:
+
+```diff
+ # start_daemon
+-        if kill -0 "$PID" 2>/dev/null; then
++        if daemon_pid_alive; then
+ # stop_daemon, dash_daemon
+-    if ! kill -0 "$PID" 2>/dev/null; then
++    if ! daemon_pid_alive; then
+ # status_daemon
+-    if kill -0 "$PID" 2>/dev/null; then
++    if daemon_pid_alive; then
+```
+
+`/proc` is Linux-only; the README also mentions macOS, so fall back to `ps -p "$pid" -o args=`
+there if macOS matters.
 
 ## 3. Cutover
 
