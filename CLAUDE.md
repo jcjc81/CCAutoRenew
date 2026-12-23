@@ -33,6 +33,8 @@ lib/ccusage-utils.sh         # shared: ccusage queries, state file I/O
 
 The manager launches the daemon via `nohup` and communicates through state files in `$HOME`.
 
+`claude-auto-renew.service` (systemd user unit, install steps in its header) starts the daemon at boot and restarts it after a kill. The manager does not control the service yet (see `docs/superpowers/plans/2026-12-23-systemd-service.md`): stop a service-run daemon with `systemctl --user stop claude-auto-renew`, not `daemon-manager stop`.
+
 ## Key Design Decisions
 
 - **`unset CLAUDECODE`** before invoking `claude` — required to allow renewal from inside an existing Claude Code session

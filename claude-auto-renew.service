@@ -1,0 +1,21 @@
+# systemd user unit: starts the renewal daemon at boot and restarts it after a crash or kill.
+# Install:  cp claude-auto-renew.service ~/.config/systemd/user/
+#           systemctl --user daemon-reload && systemctl --user enable claude-auto-renew
+# Starting at boot without a login needs lingering: loginctl enable-linger
+# Assumes the repo is at ~/CCAutoRenew.
+[Unit]
+Description=Claude Code 5-hour window auto-renewal daemon
+
+[Service]
+Type=simple
+WorkingDirectory=%h/CCAutoRenew
+# The user manager's PATH does not include ~/.local/bin, where claude lives
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/CCAutoRenew/claude-auto-renew-daemon.sh
+# A deliberate stop (SIGTERM) exits 0 and stays stopped; crashes and SIGKILL restart
+Restart=on-failure
+# The minimum ping interval is held in memory only, so space out restarts
+RestartSec=60
+
+[Install]
+WantedBy=default.target
